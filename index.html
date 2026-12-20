@@ -62,6 +62,34 @@ header .sub{font-size:13px;color:var(--mute);margin-top:2px}
   <div id="busy">読み込み中…</div>
 </div>
 <div class="times"><span id="tNow">0:00.0</span><span id="tHint" class="small">タップで移動・横にドラッグでループ</span><span id="tEnd">0:00</span></div>
+
+<style>
+#chordBar{display:flex;gap:8px;align-items:center;margin-top:10px;overflow-x:auto;padding-bottom:2px}
+#chordBar .lab{font-size:12px;color:var(--mute);flex:none;writing-mode:vertical-rl;letter-spacing:.1em}
+#chNow{font-size:30px;font-weight:700;min-width:104px;min-height:58px;background:var(--ink);color:var(--bg);border-color:var(--ink);flex:none}
+#chNext{display:flex;gap:6px;flex:none}
+.chN{font-size:17px;min-width:58px;color:var(--mute);flex:none}
+#chNow.ed,.chN.ed{box-shadow:inset 0 -3px 0 #e0a100}
+#chordStatus{font-size:13px;color:var(--mute);flex:none}
+#chEdit{background:var(--panel);border-radius:16px;padding:12px 14px;margin-top:8px}
+#chEdit .grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px;margin:8px 0}
+#chEdit .qs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+#chEdit button{padding:0 6px}
+#chPreview{font-size:24px;font-weight:700;margin-left:auto}
+</style>
+<div id="chordBar" hidden>
+  <span class="lab">コード</span>
+  <button id="chNow" hidden aria-label="今のコード（タップで直せます）"></button>
+  <div id="chNext"></div>
+  <span id="chordStatus"></span>
+</div>
+<div id="chEdit" hidden>
+  <div class="row"><strong id="chEditTitle"></strong><span id="chPreview"></span></div>
+  <div class="grid" id="chRoots"></div>
+  <div class="qs" id="chQs"></div>
+  <div class="row"><button id="chSave" class="on">この区間に適用</button><button id="chReset">自動判定に戻す</button><button id="chCancel">閉じる</button></div>
+  <p class="small" style="margin:8px 0 0">コードは自動で推定した目安です。タップして直した内容は、曲ごとにこの端末に保存されます。</p>
+</div>
 <div class="transport">
   <button id="backBtn" aria-label="5秒戻る">−5秒</button>
   <button id="playBtn">▶ 再生</button>
@@ -1120,6 +1148,8 @@ function setKey(k){
   if (wasBypass !== bypass()) seek(pos);
   $('keyR').value = semis;
   $('keyVal').textContent = semis === 0 ? '±0' : (semis > 0 ? '＋' : '−') + Math.abs(semis) + '（半音）';
+  if (song) chordUi(true);
+  draw();
   save();
 }
 
@@ -1196,8 +1226,20 @@ function draw(){
     g2.fillStyle = x < head ? '#ff5b45' : wave;
     g2.fillRect(x, mid - bh/2, Math.max(1, w/bars - 1), bh);
   }
+  if (song.chords){
+    g2.font = '700 12px sans-serif'; g2.textBaseline = 'alphabetic';
+    let lastX = -1e9;
+    song.chords.forEach(c => {
+      if (c.q === 'N') return;
+      const x = px(c.s), t = chordName(c, semis), tw = g2.measureText(t).width;
+      if (x - lastX < tw + 8) return;
+      g2.fillStyle = c.edited ? '#e0a100' : ink; g2.globalAlpha = 0.75;
+      g2.fillRect(x, h-16, 1, 16); g2.fillText(t, x+3, h-4); g2.globalAlpha = 1; lastX = x;
+    });
+  }
   g2.fillStyle = ink; g2.fillRect(head-1, 0, 2, h);
   $('tNow').textContent = fmt(pos, true);
+  chordUi();
 }
 new ResizeObserver(draw).observe(cv);
 
@@ -1348,8 +1390,9 @@ async function loadEntries(title, entries, saveIt){
   loop.on = false; loop.a = loop.b = 0; step.on = false; $('stepBtn').classList.remove('on');
   $('songTitle').textContent = title; $('tEnd').textContent = fmt(song.len); $('empty').style.display = 'none';
   renderStems(); loopUi(); seek(0);
-  if (saveIt) await dbPut(title, entries);
   busy('');
+  analyzeChords();
+  if (saveIt) await dbPut(title, entries);
 }
 function toI16(f){ const o = new Int16Array(f.length); for (let i = 0; i < f.length; i++){ const v = f[i]; o[i] = v >= 1 ? 32767 : v <= -1 ? -32768 : v*32767; } return o; }
 
@@ -1369,18 +1412,18 @@ document.addEventListener('drop', e => { e.preventDefault(); ensureCtx(); openFi
 /* ---------- library (IndexedDB) ---------- */
 let dbp = null;
 function db(){
-  if (!dbp) dbp = new Promise((res, rej) => { try { const r = indexedDB.open('part-player', 1); r.onupgradeneeded = () => r.result.createObjectStore('songs', {keyPath:'title'}); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); } catch(e){ rej(e); } });
+  if (!dbp) dbp = new Promise((res, rej) => { try { const r = indexedDB.open('part-player', 2); r.onupgradeneeded = () => { const d = r.result; if (!d.objectStoreNames.contains('songs')) d.createObjectStore('songs', {keyPath:'title'}); if (!d.objectStoreNames.contains('chords')) d.createObjectStore('chords', {keyPath:'title'}); }; r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); } catch(e){ rej(e); } });
   return dbp;
 }
-async function tx(mode, fn){ const d = await db(); return new Promise((res, rej) => { const t = d.transaction('songs', mode), r = fn(t.objectStore('songs')); t.oncomplete = () => res(r && r.result); t.onerror = () => rej(t.error); }); }
+async function tx(store, mode, fn){ const d = await db(); return new Promise((res, rej) => { const t = d.transaction(store, mode), r = fn(t.objectStore(store)); t.oncomplete = () => res(r && r.result); t.onerror = () => rej(t.error); }); }
 async function dbPut(title, entries){
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
-    await tx('readwrite', s => s.put({title, added: Date.now(), files: entries.map(e => ({name: e.name, blob: e.blob}))}));
+    await tx('songs', 'readwrite', s => s.put({title, added: Date.now(), files: entries.map(e => ({name: e.name, blob: e.blob}))}));
     renderLib(); } catch(e){}
 }
 async function renderLib(){
   let all = [];
-  try { all = await tx('readonly', s => s.getAll()) || []; } catch(e){ $('libList').innerHTML = '<p class="small">このブラウザでは曲を保存できません。毎回ファイルを開いてください。</p>'; return; }
+  try { all = await tx('songs', 'readonly', s => s.getAll()) || []; } catch(e){ $('libList').innerHTML = '<p class="small">このブラウザでは曲を保存できません。毎回ファイルを開いてください。</p>'; return; }
   if (!all.length){ $('libList').innerHTML = '<p class="small">一度開いた曲はここに残り、次からはファイルを選ばずに開けます。</p>'; return; }
   all.sort((a,b) => b.added - a.added);
   $('libList').innerHTML = '<ul>' + all.map((x,i) => `<li><span class="t"></span><button data-o="${i}">開く</button><button data-d="${i}">削除</button></li>`).join('') + '</ul>';
@@ -1389,7 +1432,7 @@ async function renderLib(){
     const o = e.target.dataset.o, d = e.target.dataset.d;
     if (o !== undefined){ try { await loadEntries(all[+o].title, all[+o].files, false); } catch(err){ busy(''); showError(err); } }
     if (d !== undefined){
-      if (e.target.dataset.sure){ await tx('readwrite', s => s.delete(all[+d].title)); renderLib(); }
+      if (e.target.dataset.sure){ await tx('songs', 'readwrite', s => s.delete(all[+d].title)); try { await tx('chords', 'readwrite', s => s.delete(all[+d].title)); } catch(err){} renderLib(); }
       else { e.target.dataset.sure = 1; e.target.textContent = 'もう一度押すと削除'; e.target.classList.add('on'); }
     }
   };
@@ -1442,11 +1485,12 @@ $('demoBtn').onclick = () => {
     }
     const st2 = (key, f) => { let mx = 0; for (const v of f) mx = Math.max(mx, Math.abs(v)); const s = 0.45/(mx||1); const i16 = toI16(f.map(v => v*s)); return {key, name: NAMES[key], order: ORDER.indexOf(key), L: i16, R: i16, gain:1, mute:false, solo:false, pan:0, eq:[0,0,0]}; };
     const stems = [st2('vocals', voc), st2('drums', drums), st2('bass', bass), st2('guitar', gtr)];
-    song = {title:'デモ音源（合成した練習用の音）', sr, len: N, stems};
+    song = {title:'デモ音源（合成した練習用の音）', sr, len: N, stems, demo: true};
     stems.forEach(s => { setStemEq(s); computePeaks(s); });
     loop.on = false; loop.a = loop.b = 0;
     $('songTitle').textContent = song.title; $('tEnd').textContent = fmt(N); $('empty').style.display = 'none';
     renderStems(); loopUi(); seek(0); busy('');
+    analyzeChords();
   }, 30);
 };
 
@@ -1464,6 +1508,235 @@ $('demoBtn').onclick = () => {
     $('dlNote').textContent = (mac ? 'Mac' : 'Windows') + 'をお使いのようなので、そちらを色付きにしています。';
   }
 }
+
+/* ---------- chord recognition (chroma + templates + Viterbi smoothing) ---------- */
+const ROOTS = ['C','C#','D','E♭','E','F','F#','G','A♭','A','B♭','B'];
+let W5 = 1, W3 = 1;
+const CQ = () => [['', [0,4,7], [1,W3,W5]], ['m', [0,3,7], [1,W3,W5]], ['7', [0,4,7,10], [1,W3,W5,0.6]]];
+const EDIT_Q = ['', 'm', '7', 'm7', 'M7', 'sus4', 'dim', 'aug', 'N'];
+const ROOTS_M = ['C','C#','D','E♭','E','F','F#','G','G#','A','B♭','B'];   // マイナー系は G#m のように表記
+const chordName = (c, shift) => { if (c.q === 'N') return 'N.C.'; const r = ((c.r + (shift|0)) % 12 + 12) % 12; return (c.q.startsWith('m') && !c.q.startsWith('maj') ? ROOTS_M : ROOTS)[r] + c.q; };
+let chordJob = 0, CPOW = 0.75, SW = 5;
+
+function fftMag(re, im, mag){
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++){
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j){ let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; }
+  }
+  for (let len = 2; len <= n; len <<= 1){
+    const ang = -2*Math.PI/len, wr = Math.cos(ang), wi = Math.sin(ang), h = len >> 1;
+    for (let i = 0; i < n; i += len){
+      let cr = 1, ci = 0;
+      for (let k = 0; k < h; k++){
+        const a = i+k, b = a+h, xr = re[b]*cr - im[b]*ci, xi = re[b]*ci + im[b]*cr;
+        re[b] = re[a] - xr; im[b] = im[a] - xi; re[a] += xr; im[a] += xi;
+        const nr = cr*wr - ci*wi; ci = cr*wi + ci*wr; cr = nr;
+      }
+    }
+  }
+  for (let k = 0; k < n/2; k++) mag[k] = Math.hypot(re[k], im[k]);
+}
+
+const pause0 = () => new Promise(r => setTimeout(r, 0));
+
+async function analyzeChords(){
+  const s = song, job = ++chordJob;
+  if (!s) return;
+  s.chords = null; chordUi();
+  setChordStatus('コードを解析中…');
+  const FS = 22050, N = 8192, H = 4096;
+  const harmKeys = ['guitar','piano','other','mix'];
+  let hs = s.stems.filter(x => harmKeys.includes(x.key));
+  if (!hs.length) hs = s.stems.filter(x => x.key !== 'drums');
+  const bsArr = s.stems.filter(x => x.key === 'bass');
+  const bs = bsArr.length ? bsArr : hs;
+  // mono mix at the original rate, then a proper (band-limited) resample with OfflineAudioContext
+  const resample = async list => {
+    const mono = new Float32Array(s.len);
+    for (const st of list){
+      const L = st.L, R = st.R, lim = Math.min(s.len, L.length);
+      for (let i = 0; i < lim; i++){
+        mono[i] += (L[i] + R[i]) * (1/65536);
+        if ((i & 1048575) === 0){ await pause0(); if (job !== chordJob) return null; }
+      }
+    }
+    try {
+      const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+      const outLen = Math.ceil(s.len * FS / s.sr);
+      const oc = new OAC(1, outLen, FS);
+      const buf = oc.createBuffer(1, s.len, s.sr); buf.copyToChannel ? buf.copyToChannel(mono, 0) : buf.getChannelData(0).set(mono);
+      const src = oc.createBufferSource(); src.buffer = buf; src.connect(oc.destination); src.start();
+      const r = await oc.startRendering();
+      return r.getChannelData(0);
+    } catch(e){
+      const ds = s.sr / FS, out = new Float32Array(Math.floor(s.len/ds));
+      for (let i = 0; i < out.length; i++){ const j = Math.floor(i*ds); out[i] = (mono[j] + (mono[j+1]||0)) / 2; }
+      return out;
+    }
+  };
+  const harm = await resample(hs); if (!harm) return;
+  const bass = await resample(bs); if (!bass) return;
+  const fs = FS, ds = s.sr / FS, len2 = Math.min(harm.length, bass.length);
+  const nF = Math.max(0, Math.floor((len2 - N)/H) + 1);
+  if (nF < 4){ setChordStatus(''); return; }
+  const win = new Float32Array(N).map((_, i) => 0.5 - 0.5*Math.cos(2*Math.PI*i/N));
+  // bins -> semitones (MIDI)
+  const binsFor = (lo, hi) => { const a = []; for (let k = 1; k < N/2; k++){ const f = k*fs/N, m = 12*Math.log2(f/440) + 69, p = Math.round(m); if (p >= lo && p <= hi && Math.abs(m - p) < 0.5) a.push([k, p]); } return a; };
+  const binsH = binsFor(36, 95), binsB = binsFor(28, 59);
+  const HARM = [[12, .55], [19, .45], [24, .35], [28, .3], [31, .25], [34, .2], [36, .2]];
+  const re = new Float64Array(N), im = new Float64Array(N), mag = new Float64Array(N/2), sp = new Float64Array(128);
+  const CH = new Float32Array(nF*12), CB = new Float32Array(nF*12), EH = new Float32Array(nF), EB = new Float32Array(nF);
+  const frame = (src, f, bins, lo, hi, C, E, suppress) => {
+    const o = f*H;
+    for (let i = 0; i < N; i++){ re[i] = src[o+i]*win[i]; im[i] = 0; }
+    fftMag(re, im, mag);
+    sp.fill(0);
+    for (const [k, p] of bins) if (mag[k] > sp[p]) sp[p] = mag[k];
+    if (suppress) for (let p = lo; p <= hi; p++){ const v = sp[p]; if (v <= 0) continue; for (const [d, w] of HARM){ const q = p + d; if (q <= hi) sp[q] = Math.max(0, sp[q] - w*v); } }
+    let e = 0;
+    for (let p = lo; p <= hi; p++){ C[f*12 + p % 12] += sp[p]; e += sp[p]; }
+    E[f] = e;
+  };
+  for (let f = 0; f < nF; f++){
+    frame(harm, f, binsH, 36, 95, CH, EH, true); frame(bass, f, binsB, 28, 59, CB, EB, true);
+    if ((f & 63) === 0){ await pause0(); if (job !== chordJob) return; setChordStatus(`コードを解析中… ${Math.round(f/nF*100)}%`); }
+  }
+  const pct = (E, q) => { const a = Array.from(E).sort((x,y) => x-y); return a[Math.floor((a.length-1)*q)] || 1e-9; };
+  const pH = pct(EH, 0.95), pB = pct(EB, 0.95);
+  // templates
+  const T = [];
+  for (let r = 0; r < 12; r++) CQ().forEach(([q, iv, w], qi) => {
+    const v = new Float32Array(12); iv.forEach((d, k) => v[(r+d) % 12] = w[k]);
+    const n = Math.hypot(...v); T.push({r, q, v: v.map(x => x/n), pen: qi === 2 ? 0.07 : 0});
+  });
+  const S = T.length + 1;           // last state = no chord
+  const beta = 12, sw = SW;
+  let prev = new Float32Array(S), cur = new Float32Array(S);
+  const back = new Uint8Array(nF*S);
+  const c = new Float32Array(12), b = new Float32Array(12);
+  for (let f = 0; f < nF; f++){
+    const silent = EH[f] < 0.04*pH && EB[f] < 0.04*pB;
+    let mx = 1e-12, mb = 1e-12;
+    for (let k = 0; k < 12; k++){ c[k] = CH[f*12+k]; b[k] = CB[f*12+k]; if (c[k] > mx) mx = c[k]; if (b[k] > mb) mb = b[k]; }
+    let n2 = 0;
+    for (let k = 0; k < 12; k++){ c[k] = Math.pow(c[k]/mx, CPOW); n2 += c[k]*c[k]; b[k] = b[k]/mb; }
+    n2 = Math.sqrt(n2) || 1;
+    const bAct = Math.min(1, EB[f]/(0.15*pB));
+    // best previous
+    let best = -1e9, bi = 0;
+    for (let i = 0; i < S; i++) if (prev[i] > best){ best = prev[i]; bi = i; }
+    for (let i = 0; i < S; i++){
+      let e;
+      if (i === S-1) e = silent ? 1.2 : 0.25;
+      else if (silent) e = 0;
+      else { const t = T[i]; let d = 0; for (let k = 0; k < 12; k++) d += c[k]*t.v[k]; e = d/n2 + 0.15*bAct*b[t.r]*b[t.r] - t.pen; }
+      const stay = prev[i], move = best - sw;
+      if (f === 0 || stay >= move){ cur[i] = stay + beta*e; back[f*S+i] = i; }
+      else { cur[i] = move + beta*e; back[f*S+i] = bi; }
+    }
+    // normalize to avoid drift
+    let m = -1e9; for (let i = 0; i < S; i++) if (cur[i] > m) m = cur[i];
+    for (let i = 0; i < S; i++) cur[i] -= m;
+    [prev, cur] = [cur, prev];
+  }
+  let st = 0, bv = -1e9;
+  for (let i = 0; i < S; i++) if (prev[i] > bv){ bv = prev[i]; st = i; }
+  const path = new Uint8Array(nF);
+  for (let f = nF-1; f >= 0; f--){ path[f] = st; st = back[f*S+st]; }
+  // segments (in original sample units; frame centre)
+  const segs = [];
+  const toS = f => Math.max(0, Math.round((f*H + N/2 - H/2)*ds));
+  for (let f = 0; f < nF; f++){
+    const i = path[f], ch = i === S-1 ? {r:0, q:'N'} : {r:T[i].r, q:T[i].q};
+    const last = segs[segs.length-1];
+    if (last && last.r === ch.r && last.q === ch.q) continue;
+    if (last) last.e = toS(f);
+    segs.push({s: toS(f), e: s.len, r: ch.r, q: ch.q, auto: {r: ch.r, q: ch.q}});
+  }
+  if (segs.length) segs[0].s = 0;
+  if (job !== chordJob) return;
+  s.chords = segs;
+  await applyChordEdits(s);
+  setChordStatus('');
+  chordUi(true); draw();
+}
+
+/* ---------- chord UI ---------- */
+let chordShown = -2, editIdx = -1, editR = 0, editQ = '';
+function setChordStatus(t){ $('chordStatus').textContent = t; if (t) $('chordBar').hidden = false; }
+function chordAt(p){
+  const a = song && song.chords; if (!a) return -1;
+  let lo = 0, hi = a.length - 1;
+  while (lo < hi){ const m = (lo + hi + 1) >> 1; if (a[m].s <= p) lo = m; else hi = m - 1; }
+  return lo;
+}
+function chordUi(force){
+  const a = song && song.chords;
+  if (!a){ $('chNow').hidden = true; $('chNext').innerHTML = ''; if (!$('chordStatus').textContent) $('chordBar').hidden = true; return; }
+  $('chordBar').hidden = false; $('chNow').hidden = false;
+  const i = chordAt(pos);
+  if (i === chordShown && !force) return;
+  chordShown = i;
+  $('chNow').textContent = chordName(a[i], semis);
+  $('chNow').dataset.i = i;
+  $('chNow').classList.toggle('ed', !!a[i].edited);
+  const nx = [];
+  for (let k = i+1; k < a.length && nx.length < 4; k++) nx.push(k);
+  $('chNext').innerHTML = nx.map(k => `<button class="chN${a[k].edited?' ed':''}" data-i="${k}">${chordName(a[k], semis)}</button>`).join('');
+}
+$('chordBar').addEventListener('click', e => {
+  const btn = e.target.closest('[data-i]'); if (!btn || !song || !song.chords) return;
+  openEditor(+btn.dataset.i);
+});
+function openEditor(i){
+  const c = song.chords[i]; editIdx = i;
+  editR = ((c.r + semis) % 12 + 12) % 12; editQ = c.q;
+  $('chEditTitle').textContent = `${fmt(c.s, true)} からのコードを直す`;
+  $('chRoots').innerHTML = ROOTS.map((n, r) => `<button data-r="${r}">${n}</button>`).join('');
+  $('chQs').innerHTML = EDIT_Q.map(q => `<button data-q="${q}">${q === '' ? 'メジャー' : q === 'N' ? 'コードなし' : q}</button>`).join('');
+  markEditor(); $('chEdit').hidden = false;
+}
+function markEditor(){
+  [...$('chRoots').children].forEach(b => b.classList.toggle('on', +b.dataset.r === editR && editQ !== 'N'));
+  [...$('chQs').children].forEach(b => b.classList.toggle('on', b.dataset.q === editQ));
+  $('chPreview').textContent = chordName({r: editR, q: editQ}, 0);
+}
+$('chRoots').addEventListener('click', e => { const b = e.target.closest('[data-r]'); if (!b) return; editR = +b.dataset.r; if (editQ === 'N') editQ = ''; markEditor(); });
+$('chQs').addEventListener('click', e => { const b = e.target.closest('[data-q]'); if (!b) return; editQ = b.dataset.q; markEditor(); });
+$('chCancel').onclick = () => { $('chEdit').hidden = true; };
+$('chSave').onclick = () => {
+  const c = song.chords[editIdx]; if (!c) return;
+  c.r = ((editR - semis) % 12 + 12) % 12; c.q = editQ;
+  c.edited = !(c.r === c.auto.r && c.q === c.auto.q);
+  $('chEdit').hidden = true; saveChordEdits(); chordUi(true); draw();
+};
+$('chReset').onclick = () => {
+  const c = song.chords[editIdx]; if (!c) return;
+  c.r = c.auto.r; c.q = c.auto.q; c.edited = false;
+  $('chEdit').hidden = true; saveChordEdits(); chordUi(true); draw();
+};
+async function saveChordEdits(){
+  if (!song || song.demo) return;
+  const edits = song.chords.filter(c => c.edited).map(c => ({s: c.s, r: c.r, q: c.q}));
+  try { await tx('chords', 'readwrite', st => st.put({title: song.title, edits})); } catch(e){}
+}
+async function applyChordEdits(s){
+  if (s.demo) return;
+  let rec = null;
+  try { rec = await tx('chords', 'readonly', st => st.get(s.title)); } catch(e){}
+  if (!rec || !rec.edits) return;
+  const tol = Math.round(0.3*s.sr);
+  rec.edits.forEach(ed => {
+    let bi = -1, bd = 1e18;
+    s.chords.forEach((c, i) => { const d = Math.abs(c.s - ed.s); if (d < bd){ bd = d; bi = i; } });
+    if (bi >= 0 && bd <= tol){ const c = s.chords[bi]; c.r = ed.r; c.q = ed.q; c.edited = !(c.r === c.auto.r && c.q === c.auto.q); }
+  });
+}
+window.__mimi = { get chords(){ return song && song.chords ? song.chords.map(c => ({t: +(c.s/song.sr).toFixed(2), name: chordName(c, 0)})) : null; } };
+
 /* ---------- remember settings across page updates ---------- */
 function save(){ try { window.claude?.hot?.snapshot?.(() => ({tempo, semis, eq: eqVals.slice()})); } catch(e){} }
 const restore = d => { if (!d) return; if (d.eq) d.eq.forEach((v,i) => eqVals[i] = v); applyEq(); if (d.tempo) setTempo(d.tempo); if (d.semis) setKey(d.semis); };
