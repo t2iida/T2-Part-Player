@@ -39,7 +39,7 @@ header .sub{font-size:13px;color:var(--mute);margin-top:2px}
   <div><h1>T2 MimiCopier</h1><div class="sub">耳コピ練習プレーヤー</div><div id="songTitle">曲が読み込まれていません</div></div>
   <div class="row"><button id="openBtn">曲を開く</button></div>
 </header>
-<input type="file" id="fileIn" multiple accept="audio/*,.zip,application/zip,.wav,.mp3,.flac,.m4a,.ogg" hidden>
+<input type="file" id="fileIn" multiple accept="audio/*,video/mp4,video/quicktime,.zip,application/zip,.wav,.mp3,.flac,.m4a,.ogg,.mp4,.m4v,.mov" hidden>
 <input type="file" id="dirIn" webkitdirectory multiple hidden>
 
 <style>
@@ -57,7 +57,7 @@ header .sub{font-size:13px;color:var(--mute);margin-top:2px}
   <canvas id="wave" aria-label="波形。タップで移動、横にドラッグでループ範囲を指定"></canvas>
   <div id="empty">
     <p>分離したパートの音源（zip、または複数の音声ファイル）を開いてください。<br>手元に音源がなければ、デモ音源で動作を試せます。</p>
-    <div class="row" style="justify-content:center"><button id="demoBtn">デモ音源で試す</button><button id="dirBtn">フォルダを開く（PC）</button></div>
+    <div class="row" style="justify-content:center"><button id="demoBtn">デモ音源で試す</button><button id="dirBtn">フォルダを開く（PC）</button><button id="getBtn">分離ツールを入手</button></div>
   </div>
   <div id="busy">読み込み中…</div>
 </div>
@@ -155,6 +155,29 @@ header .sub{font-size:13px;color:var(--mute);margin-top:2px}
 <section class="card" id="lib">
   <h2>この端末に保存した曲</h2>
   <div id="libList"><p class="small">一度開いた曲はここに残り、次からはファイルを選ばずに開けます。</p></div>
+</section>
+<style>
+#getsplit p{margin:0 0 10px}
+a.btn{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 16px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);text-decoration:none;font-weight:700}
+a.btn.rec{background:var(--acc);border-color:var(--acc);color:#fff}
+#getsplit details{margin-top:10px}#getsplit summary{cursor:pointer;min-height:32px}
+#getsplit ol{margin:6px 0 0;padding-left:1.4em;font-size:14px}#getsplit li{margin:4px 0}
+</style>
+<section class="card" id="getsplit">
+  <h2>T2 Splitter（PC用のパート分離ツール）</h2>
+  <p class="small">CDから取り込んだ曲などをパートに分けるには、PCに T2 Splitter を入れます。分けた曲（zip）を、この画面の「曲を開く」で開いて練習します。説明書（README）はzipの中に入っています。</p>
+  <div class="row"><a class="btn" id="dlWin" href="https://t2iida.github.io/T2-Part-Player/T2Splitter_Windows.zip" target="_blank" rel="noopener">Windows版をダウンロード</a><a class="btn" id="dlMac" href="https://t2iida.github.io/T2-Part-Player/T2Splitter_Mac.zip" target="_blank" rel="noopener">Mac版をダウンロード</a></div>
+  <p class="small" id="dlNote" style="margin-top:8px"></p>
+  <details><summary>入れ方を見る</summary>
+    <ol>
+      <li>PCでzipをダウンロードして展開し、中の「T2Splitter」フォルダを書類などに置く</li>
+      <li>Windowsは「setup.bat」、Macは「setup.command」をダブルクリックする（10〜30分）</li>
+      <li>できた「T2 Splitter」アイコンに曲や動画をドラッグする</li>
+      <li>分離が終わったら、画面のQRコードをスマホで読み取り、zipを保存する</li>
+      <li>この画面の「曲を開く」で、そのzipを選ぶ</li>
+    </ol>
+    <p class="small" style="margin-top:8px">自分で正当に入手した音源を、個人の練習に使ってください。分離した音源を他の人に渡したり公開したりしないでください。</p>
+  </details>
 </section>
 <p class="small" style="margin-top:16px">T2 MimiCopier（ミミコピア）。パートの分離はPC用の「T2 Splitter」で行います。テンポ・キー変更はSoundTouch JS（LGPL-2.1）を使っています。音源はこの端末の中だけで処理され、外部には送られません。</p>
 </main>
@@ -1273,7 +1296,7 @@ $('stems').addEventListener('input', e => {
 });
 
 /* ---------- loading ---------- */
-const AUDIO = /\.(wav|mp3|flac|m4a|ogg|aac|aif|aiff|opus|webm)$/i;
+const AUDIO = /\.(wav|mp3|flac|m4a|ogg|aac|aif|aiff|opus|webm|mp4|m4v|mov)$/i;
 function stemInfo(fname){
   const base = fname.split('/').pop().replace(/\.[^.]+$/, '');
   const low = base.toLowerCase();
@@ -1295,7 +1318,7 @@ async function expand(files){
         if (ent.dir || !AUDIO.test(name) || /(^|\/)(__MACOSX|\.)/.test(name)) continue;
         out.push({name: name.split('/').pop(), blob: await ent.async('blob')});
       }
-    } else if (AUDIO.test(f.name) || (f.type || '').startsWith('audio/')) out.push({name: f.name, blob: f});
+    } else if (AUDIO.test(f.name) || /^(audio|video)\//.test(f.type || '')) out.push({name: f.name, blob: f});
   }
   return out;
 }
@@ -1314,7 +1337,7 @@ async function loadEntries(title, entries, saveIt){
   const stems = [];
   for (let i = 0; i < entries.length; i++){
     busy(`読み込み中 ${i+1} / ${entries.length}`);
-    const buf = await new Promise((res, rej) => entries[i].blob.arrayBuffer().then(ab => ctx.decodeAudioData(ab, res, rej), rej));
+    const buf = await new Promise((res, rej) => entries[i].blob.arrayBuffer().then(ab => ctx.decodeAudioData(ab, res, () => rej(new Error(entries[i].name + ' の音声を読み込めませんでした（音声が入っていないか、この端末で再生できない形式です）'))), rej));
     const L = toI16(buf.getChannelData(0)), R = buf.numberOfChannels > 1 ? toI16(buf.getChannelData(1)) : L;
     const info = entries.length === 1 ? {key:'mix', name:'全体', order:0} : stemInfo(entries[i].name);
     stems.push({...info, L, R, gain:1, mute:false, solo:false, pan:0, eq:[0,0,0]});
@@ -1427,6 +1450,20 @@ $('demoBtn').onclick = () => {
   }, 30);
 };
 
+
+/* ---------- T2 Splitter download ---------- */
+{
+  const ua = navigator.userAgent, mobile = /iPhone|iPad|Android|Mobile/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+  const mac = /Macintosh|Mac OS X/.test(ua) && !mobile;
+  $('getBtn').onclick = () => $('getsplit').scrollIntoView({behavior:'smooth'});
+  if (mobile){
+    $('dlNote').innerHTML = 'T2 Splitter はPC用です。PCでこのページを開いてダウンロードしてください。 <button id="copyUrl" style="margin-top:6px">このページのURLをコピー</button>';
+    $('copyUrl').onclick = async e => { try { await navigator.clipboard.writeText('https://t2iida.github.io/T2-Part-Player/'); e.target.textContent = 'コピーしました'; } catch(err) { e.target.textContent = 'https://t2iida.github.io/T2-Part-Player/'; } };
+  } else {
+    $(mac ? 'dlMac' : 'dlWin').classList.add('rec');
+    $('dlNote').textContent = (mac ? 'Mac' : 'Windows') + 'をお使いのようなので、そちらを色付きにしています。';
+  }
+}
 /* ---------- remember settings across page updates ---------- */
 function save(){ try { window.claude?.hot?.snapshot?.(() => ({tempo, semis, eq: eqVals.slice()})); } catch(e){} }
 const restore = d => { if (!d) return; if (d.eq) d.eq.forEach((v,i) => eqVals[i] = v); applyEq(); if (d.tempo) setTempo(d.tempo); if (d.semis) setKey(d.semis); };
